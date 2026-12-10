@@ -138,3 +138,31 @@ def test_qcdq_to_qonnx_standalone_dq_zeropt(weights, zeropt):
     assert len(model.get_nodes_by_op_type("DequantizeLinear")) == 0
     produced = oxe.execute_onnx(model, {})["out"]
     assert (produced == expected).all()
+
+
+@pytest.mark.parametrize("scale", [0.1, 3.0])
+def test_qcdq_to_qonnx_standalone_dq_int32(scale):
+    # int32 values above 2^24 are not exact in float32, so the converted
+    # initializer must be computed from the integers and rounded only once
+    weights = np.asarray([16777217, 16777219, -16777217, 2147483647, -2147483648], dtype=np.int32)
+    zeropt = np.int32(0)
+    scale = np.asarray(scale, dtype=np.float32)
+    dq_node = helper.make_node("DequantizeLinear", ["weights", "scale", "zeropt"], ["out"])
+    out_vi = helper.make_tensor_value_info("out", TensorProto.FLOAT, weights.shape)
+    graph = helper.make_graph(
+        [dq_node],
+        "standalone_dq_int32",
+        [],
+        [out_vi],
+        initializer=[
+            numpy_helper.from_array(weights, "weights"),
+            numpy_helper.from_array(scale, "scale"),
+            numpy_helper.from_array(np.asarray(zeropt), "zeropt"),
+        ],
+    )
+    model = ModelWrapper(qonnx_make_model(graph))
+    expected = ((weights.astype(np.int64) - np.int64(zeropt)) * scale.astype(np.float64)).astype(np.float32)
+    model = model.transform(QCDQToQuant())
+    assert len(model.get_nodes_by_op_type("Quant")) == 1
+    assert len(model.get_nodes_by_op_type("DequantizeLinear")) == 0
+    assert (model.get_initializer("weights") == expected).all()
