@@ -77,3 +77,22 @@ def test_topk_insert(k):
     output_pysim_topk = output_pysim_topk.astype(np.int32).flatten()
 
     assert np.array_equal(output_golden_topk, output_pysim_topk)
+
+
+@pytest.mark.parametrize("elem_type", [onnx.TensorProto.FLOAT16, onnx.TensorProto.INT32])
+def test_topk_preserves_value_type(elem_type):
+    helper = onnx.helper
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["x"], ["scores"])],
+        "topk",
+        [helper.make_tensor_value_info("x", elem_type, [1, 4])],
+        [helper.make_tensor_value_info("scores", elem_type, [1, 4])],
+    )
+    model = ModelWrapper(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)]))
+
+    model = model.transform(InsertTopK(k=2))
+
+    onnx.checker.check_model(model.model, full_check=True)
+    values = model.graph.node[-1].output[0]
+    assert model.get_tensor_valueinfo(values).type.tensor_type.elem_type == elem_type
+    assert model.graph.output[0].type.tensor_type.elem_type == onnx.TensorProto.INT64

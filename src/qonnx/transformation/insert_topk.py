@@ -61,7 +61,9 @@ class InsertTopK(Transformation):
             # make new buffer
             k_tensor = np.array([self.k]).astype(np.int64)
             k_value = oh.make_tensor_value_info(model.make_new_valueinfo_name(), TensorProto.INT64, [1])
-            topk_values = oh.make_tensor_value_info(model.make_new_valueinfo_name(), TensorProto.FLOAT, out_shape)
+            # TopK values inherit the ONNX storage type, not the quantization annotation.
+            elem_type = model.graph.output[0].type.tensor_type.elem_type
+            topk_values = oh.make_tensor_value_info(model.make_new_valueinfo_name(), elem_type, out_shape)
             topk_indices = oh.make_tensor_value_info(model.make_new_valueinfo_name(), TensorProto.INT64, out_shape)
             model.graph.value_info.append(k_value)
             model.set_tensor_datatype(k_value.name, out_dtype)  # TODO set to int64
