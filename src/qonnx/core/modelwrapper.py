@@ -40,6 +40,7 @@ import warnings
 import numpy as np
 from typing import TYPE_CHECKING, Any, Callable, Sequence, TypeVar, cast
 from onnx import GraphProto, ModelProto, NodeProto, TensorProto, ValueInfoProto
+from qonnx.analysis.base import AnalysisPass
 
 if TYPE_CHECKING:
     from qonnx.transformation.base import Transformation
@@ -56,6 +57,8 @@ from qonnx.transformation.general import (
     SortCommutativeInputsInitializerLast,
     SortGraph,
 )
+
+T = TypeVar("T")
 
 
 class ModelWrapper:
@@ -146,22 +149,30 @@ class ModelWrapper:
         """Saves the wrapper ONNX ModelProto into a file with given name."""
         onnx.save(self._model_proto, filename)
 
-    T = TypeVar("T")
-
     def analysis(
         self,
-        analysis_fxn: Callable[["ModelWrapper", bool], T]
-        | Callable[["ModelWrapper"], T],
+        analysis_fxn: AnalysisPass[T] | Callable[["ModelWrapper", bool], T] | Callable[["ModelWrapper"], T],
         apply_to_subgraphs: bool = False,
     ) -> T:
-        """Runs given anaylsis_fxn on this model and return resulting dict."""
-        if apply_to_subgraphs:
-            assert "apply_to_subgraphs" in inspect.signature(analysis_fxn).parameters, (
-                "analysis_fxn must have 'apply_to_subgraphs' argument when apply_to_subgraphs == True"
-            )
-            return analysis_fxn(self, apply_to_subgraphs)  # type: ignore[call-arg]
+        """Runs analysis_fxn on this model and returns its result.
+        analysis_fxn is either an AnalysisPass instance or a function that takes this model.
+        If apply_to_subgraphs is True, an AnalysisPass must set supports_subgraphs to True,
+        and a function must accept an apply_to_subgraphs argument."""
+        if isinstance(analysis_fxn, type) and issubclass(analysis_fxn, AnalysisPass):
+            raise TypeError(f"Pass an instance of {analysis_fxn.__name__} to analysis(), not the class itself")
+        if isinstance(analysis_fxn, AnalysisPass):
+            if apply_to_subgraphs:
+                assert analysis_fxn.supports_subgraphs, f"{type(analysis_fxn).__name__} does not support apply_to_subgraphs"
+            return analysis_fxn.analyze(self, apply_to_subgraphs)
         else:
-            return analysis_fxn(self)  # type: ignore
+            if apply_to_subgraphs:
+                analysis_fxn = cast("Callable[[ModelWrapper, bool], T]", analysis_fxn)
+                assert (
+                    "apply_to_subgraphs" in inspect.signature(analysis_fxn).parameters
+                ), "analysis_fxn must have 'apply_to_subgraphs' argument when apply_to_subgraphs == True"
+                return analysis_fxn(self, apply_to_subgraphs)
+            else:
+                return analysis_fxn(self)  # type: ignore
 
     def transform_subgraphs(
         self,

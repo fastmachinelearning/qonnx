@@ -32,6 +32,38 @@ How to write an analysis pass for QONNX
 ----------------------------------------
 
 An analysis pass traverses the graph structure and produces information about
-certain properties. The convention is to take in a ModelWrapper, and return
-a dictionary of named properties that the analysis extracts.
+certain properties.
+Such a pass can be created in two ways:
+1) Inherit from AnalysisPass and overwrite the `analyze` method
+2) Write a function that takes a ModelWrapper and returns a dictionary with the analysis results.
 """
+
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Generic, TypeVar
+
+if TYPE_CHECKING:
+    from qonnx.core.modelwrapper import ModelWrapper
+
+T = TypeVar("T")
+
+
+class AnalysisPass(ABC, Generic[T]):
+    """Base class for analysis passes. Apply using `ModelWrapper.analysis`.
+    Returns an object of type `T` as the result of analysis."""
+
+    supports_subgraphs: bool = False
+
+    def __init__(self) -> None:
+        pass
+
+    def __call__(self, model: "ModelWrapper", apply_to_subgraphs: bool = False) -> T:
+        """Runs this pass on `model`, the same as `model.analysis(self, apply_to_subgraphs)`."""
+        return model.analysis(self, apply_to_subgraphs)
+
+    @abstractmethod
+    def analyze(self, model: "ModelWrapper", apply_to_subgraphs: bool) -> T:
+        """Analysis method. Receives the model and returns the pass's result.
+        A pass that sets `supports_subgraphs` to True must also analyze the subgraphs
+        of the model when `apply_to_subgraphs` is True.
+        """
+        pass
