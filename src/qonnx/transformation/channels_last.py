@@ -285,6 +285,14 @@ class InsertChannelsLastDomainsAndTrafos(Transformation):
         return model, graph_modified
 
 
+def _exclusive_consumer(model, tensor_name):
+    """Return the sole input use of a tensor, provided it is not also a graph output."""
+    consumers = model.find_consumers(tensor_name)
+    if len(consumers) != 1 or get_by_name(model.graph.output, tensor_name) is not None:
+        return None
+    return consumers[0]
+
+
 class RemoveConsecutiveChanFirstAndChanLastTrafos(Transformation):
     """
     Remove two consecutive transformations, which would do:
@@ -307,15 +315,8 @@ class RemoveConsecutiveChanFirstAndChanLastTrafos(Transformation):
                 perm_1 = get_transpose_perms(n, model)
                 ndim = len(input_shape)
                 if list(to_channels_first_args(ndim)) == perm_1:
-                    successor_nodes = model.find_direct_successors(n)
-                    # skip if:
-                    # - this Transpose has no successors (nothing to do)
-                    # - this Transpose output is forking (cannot remove)
-                    if successor_nodes is None or len(successor_nodes) > 1:
-                        continue
-                    successor_node = successor_nodes[0]
-
-                    if successor_node.op_type == "Transpose":
+                    successor_node = _exclusive_consumer(model, n.output[0])
+                    if successor_node is not None and successor_node.op_type == "Transpose":
                         # Check that this is a "to chan last" trafo,
                         # if so both can get removed.
                         perm_2 = get_transpose_perms(successor_node, model)
@@ -325,13 +326,13 @@ class RemoveConsecutiveChanFirstAndChanLastTrafos(Transformation):
                             output_tensor_name = successor_node.output[0]
 
                             target_nodes = model.find_direct_successors(successor_node)
-                            if target_nodes is None:
+                            if target_nodes is None or get_by_name(graph.output, output_tensor_name) is not None:
                                 continue
 
-                            target_node = target_nodes[0]
-                            for i, inp in enumerate(target_node.input):
-                                if inp == output_tensor_name:
-                                    target_node.input[i] = input_tensor
+                            for target_node in target_nodes:
+                                for i, inp in enumerate(target_node.input):
+                                    if inp == output_tensor_name:
+                                        target_node.input[i] = input_tensor
 
                             # remove old nodes
                             graph.node.remove(n)
@@ -442,14 +443,11 @@ class MoveChanFirstDownstream(Transformation):
                     if predecessors is None:
                         continue
 
-                    successors = model.find_direct_successors(node)
-                    if successors is None:
-                        continue
-                    successor = successors[0]
-                    transpose_node = node
-
-                    if is_eltwise_optype(successor.op_type):
-                        model = move_transpose_past_eltwise(transpose_node, successor, model)
+                    # Swapping reuses the transpose output for the elementwise result.
+                    # Let MoveTransposePastFork separate shared uses first.
+                    successor = _exclusive_consumer(model, node.output[0])
+                    if successor is not None and is_eltwise_optype(successor.op_type):
+                        model = move_transpose_past_eltwise(node, successor, model)
                         graph_modified = True
                         return model, graph_modified
 
@@ -594,27 +592,23 @@ class MoveOpPastFork(Transformation):
         for node in nodes:
             node_ind += 1
             if node.op_type in self.ops_to_move and model.is_fork_node(node) and not model.is_join_node(node):
-                # Restrict this transform to operations with constant parameters
-                # Assuming parameters is in input 1
+                # Only copy binary operations whose second input is constant.
                 if len(node.input) > 1:
                     op_init_param = model.get_initializer(node.input[1])
+                    if op_init_param is None:
+                        continue
                 else:
                     op_init_param = None
 
-                # Check case when branches are empty and go
-                # to the same node
                 consumers = model.find_consumers(node.output[0])
-                assert len(consumers) > 1, "Must have >1 consumer"
-                unique_consumer = True
-                for consum_node in consumers[1:]:
-                    if consumers[0] != consum_node:
-                        unique_consumer = False
-                        break
+                # Keep the original node for the graph output, or for the first
+                # consumer if its output is only used internally.
+                if get_by_name(graph.output, node.output[0]) is None:
+                    if all(consumer == consumers[0] for consumer in consumers[1:]):
+                        continue
+                    consumers = consumers[1:]
 
-                if unique_consumer:
-                    continue
-
-                for consumer_node in consumers[1:]:
+                for consumer_node in consumers:
                     # create new node
                     new_output_tensor_name = model.make_new_valueinfo_name()
                     if op_init_param is None:
